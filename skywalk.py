@@ -204,6 +204,16 @@ def send_batch(events):
 # сервера (15,6 мс), поэтому почти всегда оба нажатия попадают в один тик. Если всё же разъедутся —
 # присед окажется на тик раньше прыжка, и это всё равно полноценный crouch jump.
 CJ_GAP = 0.002
+
+# Бинд «lj 57»: обычный лонгджамп, но с высотой 57.00 вместо 55.83. Откуда разница (движок Source):
+#   * стоишь и прыгаешь — скорость вверх ПРИБАВЛЯЕТСЯ к уже посчитанной гравитации: 302 - 3 = 299 → 55.83;
+#   * присед уже начат — скорость вверх СТАВИТСЯ ровно 302 → 57.00.
+# KZ-мод (CKZ) убирает присед, если он нажат в одном тике с прыжком (RemoveCrouchJumpBind в его исходниках),
+# поэтому присед нужен хотя бы на тик раньше. Тик = 15,6 мс → берём 18 мс. Дольше нельзя:
+# пока приседаешь на земле, теряется разгон. После отрыва присед сразу отпускаем — это не «66».
+HJ_LEAD = 0.018                        # присед раньше прыжка
+HJ_HOLD = 0.030                        # сколько ещё держим присед и прыжок после отрыва (~2 тика)
+HJ_COOLDOWN = 0.3                      # колесо щёлкает по несколько раз — лишние щелчки пропускаем
 macro_queue = queue.Queue()            # нажатия биндов ждут тут своей очереди
 
 
@@ -214,6 +224,8 @@ def macro_worker():
         for step in macro_queue.get():
             if isinstance(step, (int, float)):
                 time.sleep(step)
+            elif callable(step):                          # функция, например release_w — отпустить W
+                step()
             else:
                 try:
                     send_batch(step)
@@ -222,7 +234,7 @@ def macro_worker():
 
 
 def run_macro(*steps):
-    """Поставить в очередь шаги: список нажатий [(клавиша, отпустить?), ...] или паузу в секундах."""
+    """Поставить в очередь шаги: список нажатий [(клавиша, отпустить?), ...], паузу в секундах или функцию."""
     macro_queue.put(steps)
 
 
@@ -247,7 +259,7 @@ def active_window_title():
 
 
 
-VERSION = "demo 8.10"   # пока проект в демо — пишем «demo», без «v»
+VERSION = "demo 8.11"   # пока проект в демо — пишем «demo», без «v»
 
 # ================== Журнал событий (для поиска багов) ==================
 LOG = deque(maxlen=500)                 # последние 500 событий
@@ -1096,6 +1108,7 @@ state = {
     "unw": None, "unw_name": "",   # -w: отпустить вперёд
     "lj": None, "lj_name": "",     # 66 с -w: присед + прыжок + отпустить W
     "cj": None, "cj_name": "",     # 66 без -w: присед + прыжок
+    "hj": None, "hj_name": "",     # lj 57: присед на тик раньше прыжка + отпустить W
     "jb": None, "jb_name": "",     # jumpbug: отпустить присед + прыжок в один тик
     "dv": None, "dv_name": "",     # danvari: прыжок + чекпоинт + телепорт в один тик
     "isl": None, "isl_name": "",   # instastrafe влево: отпустить W + зажать A
@@ -1152,6 +1165,7 @@ def release_w():
 # Что делает каждый бинд (как консольные бинды KZ, только их жмёт программа, а не консоль):
 #   lj  — «66 с -w»:   +duck; +jump; -forward     (crouch jump + отпустить W — для лонгджампов)
 #   cj  — «66 без -w»: +duck; +jump               (crouch jump: присед в воздухе даёт +9 к высоте → 57+9=66)
+#   hj  — «lj 57»:      +duck; тик; +jump -forward; -duck  (лонгджамп с высотой 57.00, см. HJ_LEAD)
 #   jb  — jumpbug:     -duck; +jump в один тик    (держишь присед, у земли жмёшь бинд)
 #   dv  — danvari:     +jump; -jump; cs_cp; cs_tp (всё в один тик — сдвиг на лестнице)
 #   isl / isr   — instastrafe: -forward; +moveleft (или +moveright) — пока держишь бинд
@@ -1160,15 +1174,16 @@ def release_w():
 STRAFE_BINDS = {"isl": ("a", False), "isr": ("d", False), "islc": ("a", True), "isrc": ("d", True)}
 TURN_BINDS = {"tl": -1, "trn": 1}
 HOLD_BINDS = tuple(STRAFE_BINDS) + tuple(TURN_BINDS)      # работают, пока держишь — на колесо не ставятся
-MACRO_BINDS = ("lj", "cj", "jb", "dv") + HOLD_BINDS
+MACRO_BINDS = ("lj", "cj", "hj", "jb", "dv") + HOLD_BINDS
 ALL_BINDS = ("unw",) + MACRO_BINDS
-WHEEL_OK = ("unw", "lj", "cj", "jb", "dv")   # на колесо: у 66-биндов присед держит сама программа
+WHEEL_OK = ("unw", "lj", "cj", "hj", "jb", "dv")   # на колесо: у 66-биндов присед держит сама программа
 TURN_MIN, TURN_MAX = 100, 4000          # пределы скорости поворота (точек мыши в секунду)
 # У колеса нет «отпускания» — только щелчок. Поэтому 66-бинд на колесе сам держит присед всё время
 # полёта: прыжок высотой 57 длится ≈0,75 с (t = 2·√(2h/g), g = 800), с приседом чуть дольше → 0,8 с.
 # Прыжок отпускаем почти сразу (через ~3 тика) — он нужен только в момент отрыва.
 WHEEL_DUCK_HOLD = 0.8
 WHEEL_JUMP_HOLD = 0.05
+hj_last = 0.0                           # когда последний раз сработал «lj 57»
 wheel_gen = {}                          # номер последнего щелчка колеса по каждому бинду (старые таймеры не мешают новым)
 CAPTURE_MOUSE = ALL_BINDS               # что можно назначить на кнопку мыши
 
@@ -1219,6 +1234,7 @@ def dv_key_name(which):
 def bind_event(b, down):
     """Нажали (down=True) или отпустили бинд b. Зовётся из перехвата — тут нельзя ждать,
     поэтому нажатия с паузами уходят в очередь, их отправит поток macro_worker."""
+    global hj_last
     if down:
         if b in state["macro_down"]:              # автоповтор при удержании — ничего не делаем
             return
@@ -1239,6 +1255,18 @@ def bind_event(b, down):
             run_macro([(duck, False)], CJ_GAP, [(jump, False)])      # присед → 2 мс → прыжок
         else:
             run_macro([(jump, True)], CJ_GAP, [(duck, True)])        # прыжок ↑ → 2 мс → присед ↑
+    elif b == "hj":
+        # Всё нажатие целиком уходит в очередь сразу: держать кнопку не нужно, отпускание ничего не делает.
+        now = time.perf_counter()
+        if not down or now - hj_last < HJ_COOLDOWN:
+            return
+        hj_last = now
+        if held_duck_keys() or any(STRAFE_BINDS[x][1] for x in STRAFE_BINDS if x in state["macro_down"]):   # человек уже сидит — присед не трогаем, только прыжок
+            run_macro(release_w, [(jump, False)], HJ_HOLD, [(jump, True)])
+        else:
+            run_macro([(duck, False)], HJ_LEAD,      # присед → больше тика
+                      release_w, [(jump, False)],    # W отпускаем вместе с прыжком, не раньше — иначе потеря скорости
+                      HJ_HOLD, [(jump, True), (duck, True)])
     elif b == "jb":
         if down:
             held = held_duck_keys()
@@ -1672,8 +1700,8 @@ def mouse_hook_needed():
         return True
     if any(state[b] is not None and state[b][0] in ("wheel", "mouse") for b in ALL_BINDS):
         return True
-    # jumpbug, а присед в CS2 на кнопке мыши: надо знать, держит ли человек эту кнопку
-    return state["jb"] is not None and any(k.startswith("MOUSE") for k in cs2_binds["duck"])
+    # jumpbug / lj 57, а присед в CS2 на кнопке мыши: надо знать, держит ли человек эту кнопку
+    return (state["jb"] is not None or state["hj"] is not None) and any(k.startswith("MOUSE") for k in cs2_binds["duck"])
 
 
 def update_mouse_hook():
@@ -1705,6 +1733,7 @@ TR = {
                      "можно mouse 4/5 и колесо · 66 на колесе держит присед 0,8 с",
         "lj_name": "66 с -w", "lj_sub": "присед + прыжок + отпустить w",
         "cj_name": "66 без -w", "cj_sub": "присед + прыжок",
+        "hj_name": "lj 57", "hj_sub": "высота 57 вместо 55.83 + -w",
         "jb_sub": "держи присед, у земли жми бинд", "dv_sub": "прыжок + cp + tp в один тик",
         "dv_keys": "danvari: клавиши cs2", "dv_keys_sub": "на них в cs2 — cs_cp и cs_tp",
         "cs2_found": "в cs2: прыжок {jump} · присед {duck}", "cs2_none": "настройки cs2 не найдены — жму space и ctrl",
@@ -1808,6 +1837,7 @@ TR = {
                      "mouse 4/5 and wheel work too · 66 on wheel holds duck 0.8 s",
         "lj_name": "66 with -w", "lj_sub": "duck + jump + release w",
         "cj_name": "66 without -w", "cj_sub": "duck + jump",
+        "hj_name": "lj 57", "hj_sub": "height 57 instead of 55.83 + -w",
         "jb_sub": "hold duck, press near the ground", "dv_sub": "jump + cp + tp in one tick",
         "dv_keys": "danvari: cs2 keys", "dv_keys_sub": "bound to cs_cp and cs_tp in cs2",
         "cs2_found": "in cs2: jump {jump} · duck {duck}", "cs2_none": "cs2 settings not found — using space and ctrl",
@@ -1911,6 +1941,7 @@ TR = {
                      "можна mouse 4/5 і колесо · 66 на колесі тримає присід 0,8 с",
         "lj_name": "66 з -w", "lj_sub": "присід + стрибок + відпустити w",
         "cj_name": "66 без -w", "cj_sub": "присід + стрибок",
+        "hj_name": "lj 57", "hj_sub": "висота 57 замість 55.83 + -w",
         "jb_sub": "тримай присід, біля землі тисни бінд", "dv_sub": "стрибок + cp + tp в один тік",
         "dv_keys": "danvari: клавіші cs2", "dv_keys_sub": "на них у cs2 — cs_cp і cs_tp",
         "cs2_found": "у cs2: стрибок {jump} · присід {duck}", "cs2_none": "налаштування cs2 не знайдено — тисну space і ctrl",
@@ -3934,6 +3965,8 @@ COACH_TYPES = ("LJ", "BH", "MBH", "WJ", "LAJ")
 # ================== Журнал версий («что нового») ==================
 # Новые версии — СВЕРХУ. Пишем коротко и понятно для игрока, строчными, без технических слов.
 CHANGELOG = [
+    ("demo 8.11", ["новый бинд «lj 57»: лонгджамп с высотой 57 вместо 55.83 (присед на тик раньше прыжка + -w)"],
+                 ["new bind «lj 57»: long jump with height 57 instead of 55.83 (duck one tick before the jump + -w)"]),
     ("demo 8.10", ["живое небо: звёзды мерцают, по шапке иногда пролетает метеор (⚙ → интерфейс → фон: живой / "
                    "звёзды / чёрный); в игре и когда окно свёрнуто — не оживляется и не тратит силы"],
                   ["live sky: stars twinkle and a meteor sometimes crosses the header (⚙ → interface → background: "
@@ -4664,8 +4697,8 @@ class App(ctk.CTk):
         self.bpages = {x: ctk.CTkFrame(holder, fg_color="transparent") for x in subs}
         jumps, strafes, control = (self.bpages[x] for x in subs)
 
-        def row(parent, title, sub, target, reset):
-            right = pill(parent, title, sub, height=46)
+        def row(parent, title, sub, target, reset, height=46):
+            right = pill(parent, title, sub, height=height)
             reset_btn(right, reset).pack(side="right", padx=(4, 0))
             btn = keycap(right, command=lambda: self.start_capture(target))
             btn.pack(side="right")
@@ -4675,14 +4708,15 @@ class App(ctk.CTk):
             return lambda: state.update({b: None, b + "_name": ""})
 
         # --- прыжки ---
-        row(jumps, "-w", tr("unw_sub"), "unw", clear("unw"))
-        row(jumps, tr("lj_name"), tr("lj_sub"), "lj", clear("lj"))
-        row(jumps, tr("cj_name"), tr("cj_sub"), "cj", clear("cj"))
-        row(jumps, "jumpbug", tr("jb_sub"), "jb", clear("jb"))
-        row(jumps, "danvari", tr("dv_sub"), "dv", clear("dv"))
+        row(jumps, "-w", tr("unw_sub"), "unw", clear("unw"), height=39)
+        row(jumps, tr("lj_name"), tr("lj_sub"), "lj", clear("lj"), height=39)
+        row(jumps, tr("cj_name"), tr("cj_sub"), "cj", clear("cj"), height=39)
+        row(jumps, tr("hj_name"), tr("hj_sub"), "hj", clear("hj"), height=39)
+        row(jumps, "jumpbug", tr("jb_sub"), "jb", clear("jb"), height=39)
+        row(jumps, "danvari", tr("dv_sub"), "dv", clear("dv"), height=39)
 
         # клавиши чекпоинта и телепорта в самой CS2 — их danvari жмёт вместе с прыжком
-        right = pill(jumps, tr("dv_keys"), tr("dv_keys_sub"), height=46)
+        right = pill(jumps, tr("dv_keys"), tr("dv_keys_sub"), height=39)
         reset_btn(right, lambda: state.update(dv_cp=None, dv_tp=None)).pack(side="right", padx=(4, 0))
         for which in ("tp", "cp"):
             btn = keycap(right, command=lambda w=which: self.start_capture("dv_" + w), width=62)
