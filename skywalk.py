@@ -205,14 +205,15 @@ def send_batch(events):
 # присед окажется на тик раньше прыжка, и это всё равно полноценный crouch jump.
 CJ_GAP = 0.002
 
-# Бинд «lj 57»: обычный лонгджамп, но с высотой 57.00 вместо 55.83. Откуда разница (движок Source):
+# Бинд «mbh 57»: бхоп с высотой 57.00 вместо 55.83. Откуда разница (движок Source):
 #   * стоишь и прыгаешь — скорость вверх ПРИБАВЛЯЕТСЯ к уже посчитанной гравитации: 302 - 3 = 299 → 55.83;
 #   * присед уже начат — скорость вверх СТАВИТСЯ ровно 302 → 57.00.
 # KZ-мод (CKZ) считает движение ПОЛОВИНКАМИ тика (15,625 / 2 = 7,8125 мс) и убирает присед, если он нажат
-# в одной половинке с прыжком (RemoveCrouchJumpBind в его исходниках). А на земле присед тормозит:
-# первая половинка скорость не трогает, каждая следующая отнимает ~4% (276 → 265 → 254).
-# Значит, между приседом и прыжком нужна РОВНО одна половинка: чуть больше 7,8125 мс. Меньше — иногда
-# будет 55.83, больше — чаще теряется pre (с паузой 18 мс в demo 8.11 pre падал до 250–262).
+# в одной половинке с прыжком (RemoveCrouchJumpBind в его исходниках). Поэтому присед — на половинку раньше.
+# На земле каждая половинка в приседе отнимает ~2,5% скорости: для лонгджампа это 276 → 269 (проверено в игре),
+# то есть 57 там невыгодна. А на бхопе мод возвращает скорость приземления, если прыгнуть не позже
+# 20 мс после касания (перф), — там 57 можно получить без потери. Но нажать надо СРАЗУ ПОСЛЕ приземления:
+# присед, нажатый ещё в воздухе, поджимает ноги, и высота выходит 48. Момент ловит человек, не программа.
 HJ_LEAD = 0.0080                       # присед раньше прыжка
 HJ_HOLD = 0.030                        # сколько ещё держим присед и прыжок после отрыва (~2 тика)
 HJ_COOLDOWN = 0.3                      # колесо щёлкает по несколько раз — лишние щелчки пропускаем
@@ -220,7 +221,7 @@ macro_queue = queue.Queue()            # нажатия биндов ждут т
 
 
 def exact_wait(sec):
-    """Точная пауза. Обычный sleep просыпается позже на 0,1–1 мс, а для «lj 57» важны десятые доли:
+    """Точная пауза. Обычный sleep просыпается позже на 0,1–1 мс, а для «mbh 57» важны десятые доли:
     поэтому последние 2 мс не спим, а следим за часами."""
     end = time.perf_counter() + sec
     if sec > 0.002:
@@ -271,7 +272,7 @@ def active_window_title():
 
 
 
-VERSION = "demo 8.12"   # пока проект в демо — пишем «demo», без «v»
+VERSION = "demo 8.13"   # пока проект в демо — пишем «demo», без «v»
 
 # ================== Журнал событий (для поиска багов) ==================
 LOG = deque(maxlen=500)                 # последние 500 событий
@@ -1120,7 +1121,7 @@ state = {
     "unw": None, "unw_name": "",   # -w: отпустить вперёд
     "lj": None, "lj_name": "",     # 66 с -w: присед + прыжок + отпустить W
     "cj": None, "cj_name": "",     # 66 без -w: присед + прыжок
-    "hj": None, "hj_name": "",     # lj 57: присед на тик раньше прыжка + отпустить W
+    "hj": None, "hj_name": "",     # mbh 57: присед на полтика раньше прыжка
     "jb": None, "jb_name": "",     # jumpbug: отпустить присед + прыжок в один тик
     "dv": None, "dv_name": "",     # danvari: прыжок + чекпоинт + телепорт в один тик
     "isl": None, "isl_name": "",   # instastrafe влево: отпустить W + зажать A
@@ -1177,7 +1178,7 @@ def release_w():
 # Что делает каждый бинд (как консольные бинды KZ, только их жмёт программа, а не консоль):
 #   lj  — «66 с -w»:   +duck; +jump; -forward     (crouch jump + отпустить W — для лонгджампов)
 #   cj  — «66 без -w»: +duck; +jump               (crouch jump: присед в воздухе даёт +9 к высоте → 57+9=66)
-#   hj  — «lj 57»:      +duck; полтика; +jump -forward; -duck  (лонгджамп с высотой 57.00, см. HJ_LEAD)
+#   hj  — «mbh 57»:     +duck; полтика; +jump; -duck  (бхоп с высотой 57.00, см. HJ_LEAD)
 #   jb  — jumpbug:     -duck; +jump в один тик    (держишь присед, у земли жмёшь бинд)
 #   dv  — danvari:     +jump; -jump; cs_cp; cs_tp (всё в один тик — сдвиг на лестнице)
 #   isl / isr   — instastrafe: -forward; +moveleft (или +moveright) — пока держишь бинд
@@ -1195,7 +1196,7 @@ TURN_MIN, TURN_MAX = 100, 4000          # пределы скорости пов
 # Прыжок отпускаем почти сразу (через ~3 тика) — он нужен только в момент отрыва.
 WHEEL_DUCK_HOLD = 0.8
 WHEEL_JUMP_HOLD = 0.05
-hj_last = 0.0                           # когда последний раз сработал «lj 57»
+hj_last = 0.0                           # когда последний раз сработал «mbh 57»
 wheel_gen = {}                          # номер последнего щелчка колеса по каждому бинду (старые таймеры не мешают новым)
 CAPTURE_MOUSE = ALL_BINDS               # что можно назначить на кнопку мыши
 
@@ -1274,10 +1275,10 @@ def bind_event(b, down):
             return
         hj_last = now
         if held_duck_keys() or any(STRAFE_BINDS[x][1] for x in STRAFE_BINDS if x in state["macro_down"]):   # человек уже сидит — присед не трогаем, только прыжок
-            run_macro(release_w, [(jump, False)], HJ_HOLD, [(jump, True)])
+            run_macro([(jump, False)], HJ_HOLD, [(jump, True)])
         else:
             run_macro([(duck, False)], HJ_LEAD,      # присед → половинка тика
-                      release_w, [(jump, False)],    # W отпускаем вместе с прыжком, не раньше — иначе потеря скорости
+                      [(jump, False)],
                       HJ_HOLD, [(jump, True), (duck, True)])
     elif b == "jb":
         if down:
@@ -1712,7 +1713,7 @@ def mouse_hook_needed():
         return True
     if any(state[b] is not None and state[b][0] in ("wheel", "mouse") for b in ALL_BINDS):
         return True
-    # jumpbug / lj 57, а присед в CS2 на кнопке мыши: надо знать, держит ли человек эту кнопку
+    # jumpbug / mbh 57, а присед в CS2 на кнопке мыши: надо знать, держит ли человек эту кнопку
     return (state["jb"] is not None or state["hj"] is not None) and any(k.startswith("MOUSE") for k in cs2_binds["duck"])
 
 
@@ -1745,7 +1746,7 @@ TR = {
                      "бинд на колесе: убери с колеса прыжок в cs2 — unbind mwheeldown",
         "lj_name": "66 с -w", "lj_sub": "присед + прыжок + отпустить w",
         "cj_name": "66 без -w", "cj_sub": "присед + прыжок",
-        "hj_name": "lj 57", "hj_sub": "высота 57 вместо 55.83 + -w",
+        "hj_name": "mbh 57", "hj_sub": "жми сразу после приземления",
         "jb_sub": "держи присед, у земли жми бинд", "dv_sub": "прыжок + cp + tp в один тик",
         "dv_keys": "danvari: клавиши cs2", "dv_keys_sub": "на них в cs2 — cs_cp и cs_tp",
         "cs2_found": "в cs2: прыжок {jump} · присед {duck}", "cs2_none": "настройки cs2 не найдены — жму space и ctrl",
@@ -1849,7 +1850,7 @@ TR = {
                      "bind on the wheel: remove wheel jump in cs2 — unbind mwheeldown",
         "lj_name": "66 with -w", "lj_sub": "duck + jump + release w",
         "cj_name": "66 without -w", "cj_sub": "duck + jump",
-        "hj_name": "lj 57", "hj_sub": "height 57 instead of 55.83 + -w",
+        "hj_name": "mbh 57", "hj_sub": "press right after landing",
         "jb_sub": "hold duck, press near the ground", "dv_sub": "jump + cp + tp in one tick",
         "dv_keys": "danvari: cs2 keys", "dv_keys_sub": "bound to cs_cp and cs_tp in cs2",
         "cs2_found": "in cs2: jump {jump} · duck {duck}", "cs2_none": "cs2 settings not found — using space and ctrl",
@@ -1953,7 +1954,7 @@ TR = {
                      "бінд на колесі: прибери з колеса стрибок у cs2 — unbind mwheeldown",
         "lj_name": "66 з -w", "lj_sub": "присід + стрибок + відпустити w",
         "cj_name": "66 без -w", "cj_sub": "присід + стрибок",
-        "hj_name": "lj 57", "hj_sub": "висота 57 замість 55.83 + -w",
+        "hj_name": "mbh 57", "hj_sub": "тисни одразу після приземлення",
         "jb_sub": "тримай присід, біля землі тисни бінд", "dv_sub": "стрибок + cp + tp в один тік",
         "dv_keys": "danvari: клавіші cs2", "dv_keys_sub": "на них у cs2 — cs_cp і cs_tp",
         "cs2_found": "у cs2: стрибок {jump} · присід {duck}", "cs2_none": "налаштування cs2 не знайдено — тисну space і ctrl",
@@ -3977,6 +3978,10 @@ COACH_TYPES = ("LJ", "BH", "MBH", "WJ", "LAJ")
 # ================== Журнал версий («что нового») ==================
 # Новые версии — СВЕРХУ. Пишем коротко и понятно для игрока, строчными, без технических слов.
 CHANGELOG = [
+    ("demo 8.13", ["«lj 57» заменён на «mbh 57»: бхоп с высотой 57 вместо 55.83, жать сразу после приземления "
+                   "(для лонгджампа высота 57 стоила 7 pre и была невыгодна)"],
+                  ["«lj 57» is now «mbh 57»: bhop with height 57 instead of 55.83, press right after landing "
+                   "(for long jumps height 57 cost 7 pre and was not worth it)"]),
     ("demo 8.12", ["«lj 57» почти не теряет pre: присед теперь раньше прыжка на полтика, а не на тик с лишним",
                    "подсказка: если бинд на колесе — убери с колеса прыжок в cs2, иначе cs2 прыгает раньше бинда"],
                   ["«lj 57» keeps almost all of your pre: duck is now half a tick before the jump, not over a tick",
